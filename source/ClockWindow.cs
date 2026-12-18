@@ -29,10 +29,32 @@ namespace PinClock
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const double MenuWidth = 238;
+        private const int VK_LBUTTON = 0x01;
+        private const int VK_RBUTTON = 0x02;
+        private const uint GA_ROOT = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativePoint
+        {
+            public int X;
+            public int Y;
+        }
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter,
             int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetCursorPos(out NativePoint lpPoint);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(NativePoint point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
 
         private AppSettings _settings;
         private bool _chromaMode;
@@ -46,6 +68,10 @@ namespace PinClock
         private ResizeGrip _resizeGrip;
         private DispatcherTimer _timer;
         private ClockMenu _menu;
+        private DispatcherTimer _menuDismissTimer;
+        private IntPtr _menuPopupHwnd;
+        private bool _menuMouseWasDown;
+        private int _menuWatchTicks;
         private bool _controlsShown;
         private bool _resizing;
         private Point _resizeStartScreen;
@@ -689,11 +715,98 @@ namespace PinClock
 
         private void CloseMenu()
         {
+            StopMenuDismissWatcher();
             if (_menu != null)
             {
                 _menu.IsOpen = false;
                 _menu = null;
             }
+        }
+
+        /// <summary>
+        /// WPF's StaysOpen=false normally light-dismisses a Popup, but on this
+        /// layered/topmost window clicks on the desktop or another application
+        /// don't always close it. Poll the mouse button + the window under the
+        /// cursor while the menu is open, and close it on any new press outside
+        /// the popup. This is independent of window activation and mouse capture.
+        /// </summary>
+        private void StartMenuDismissWatcher()
+        {
+            StopMenuDismissWatcher();
+            _menuPopupHwnd = IntPtr.Zero;
+            _menuWatchTicks = 0;
+            _menuMouseWasDown = IsAnyMouseButtonDown();
+            TryResolveMenuPopupHwnd();
+            _menuDismissTimer = new DispatcherTimer(DispatcherPriority.Input);
+            _menuDismissTimer.Interval = TimeSpan.FromMilliseconds(35);
+            _menuDismissTimer.Tick += delegate { OnMenuDismissTick(); };
+            _menuDismissTimer.Start();
+        }
+
+        private void StopMenuDismissWatcher()
+        {
+            if (_menuDismissTimer != null)
+            {
+                _menuDismissTimer.Stop();
+                _menuDismissTimer = null;
+            }
+            _menuPopupHwnd = IntPtr.Zero;
+        }
+
+        private static bool IsAnyMouseButtonDown()
+        {
+            return ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) ||
+                   ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+        }
+
+        private bool TryResolveMenuPopupHwnd()
+        {
+            if (_menuPopupHwnd != IntPtr.Zero) return true;
+            try
+            {
+                if (_menu != null && _menu.Child != null)
+                {
+                    HwndSource source = PresentationSource.FromVisual(_menu.Child) as HwndSource;
+                    if (source != null && source.Handle != IntPtr.Zero)
+                    {
+                        _menuPopupHwnd = source.Handle;
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
+        private void OnMenuDismissTick()
+        {
+            _menuWatchTicks++;
+            bool down = IsAnyMouseButtonDown();
+            if (down && !_menuMouseWasDown)
+            {
+                bool resolved = TryResolveMenuPopupHwnd();
+                bool insidePopup = false;
+                if (resolved)
+                {
+                    NativePoint point;
+                    if (GetCursorPos(out point))
+                    {
+                        IntPtr hit = WindowFromPoint(point);
+                        if (hit != IntPtr.Zero)
+                        {
+                            IntPtr hitRoot = GetAncestor(hit, GA_ROOT);
+                            IntPtr popupRoot = GetAncestor(_menuPopupHwnd, GA_ROOT);
+                            insidePopup = (hit == _menuPopupHwnd) || (hitRoot != IntPtr.Zero && hitRoot == popupRoot);
+                        }
+                    }
+                }
+                // If the popup HWND cannot be resolved yet, give layout a short
+                // grace period instead of treating a click on the menu as outside.
+                if (!insidePopup && (resolved || _menuWatchTicks > 8)) CloseMenu();
+            }
+            _menuMouseWasDown = down;
         }
 
         private ClockMenu CreateMenu()
@@ -708,6 +821,7 @@ namespace PinClock
                 delegate { ExitOrClose(); });
             menu.Closed += delegate
             {
+                if (_menu == menu) StopMenuDismissWatcher();
                 Dispatcher.BeginInvoke(new Action(delegate
                 {
                     if (_root != null && _root.IsMouseOver) ShowControls(true);
@@ -725,6 +839,7 @@ namespace PinClock
             _menu.HorizontalOffset = 4;
             _menu.VerticalOffset = 4;
             _menu.IsOpen = true;
+            StartMenuDismissWatcher();
         }
 
         private void ShowMenuBelowButton()
@@ -737,6 +852,7 @@ namespace PinClock
             _menu.HorizontalOffset = Math.Max(6, _root.ActualWidth - 10 - MenuWidth);
             _menu.VerticalOffset = 10 + 30 + 6;
             _menu.IsOpen = true;
+            StartMenuDismissWatcher();
         }
     }
 }

@@ -77,6 +77,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubus
 - **重置位置**：回到主屏幕右上角。
 - **退出**：关闭时钟。
 
+点击菜单外的任意位置或按 `Esc` 即可关闭菜单。
+
 ## 在 B 站直播姬里显示时钟（直播采集）
 
 ### 推荐：用直播姬“游戏进程/游戏采集”直接采集（透明、无绿幕、无窗口采集）
