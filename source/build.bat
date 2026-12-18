@@ -16,10 +16,10 @@ if not exist "%WPF%\PresentationFramework.dll" set "WPF=%WINDIR%\Microsoft.NET\F
 "%CSC%" /nologo /target:winexe /platform:anycpu /optimize+ /debug- /warn:4 ^
   /win32icon:icon.ico /win32manifest:app.manifest ^
   /resource:icon.ico,PinClock.icon.ico ^
-  /r:System.dll /r:System.Core.dll /r:System.Xaml.dll ^
+  /r:System.dll /r:System.Core.dll /r:System.Xaml.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
   /r:"%WPF%\WindowsBase.dll" /r:"%WPF%\PresentationCore.dll" /r:"%WPF%\PresentationFramework.dll" ^
   /out:"%OUT%" ^
-  Settings.cs ClockFace.cs IconButton.cs ClockMenu.cs ClockWindow.cs Program.cs
+  Settings.cs ClockFace.cs IconButton.cs ResizeGrip.cs ClockMenu.cs StartupManager.cs TrayIcon.cs ClockApp.cs GameCapturePresenter.cs ClockWindow.cs Program.cs
 if errorlevel 1 exit /b 1
 echo Built %OUT%
 exit /b 0

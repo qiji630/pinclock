@@ -48,10 +48,12 @@ namespace PinClock
             try
             {
                 Application app = new Application();
-                app.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 app.DispatcherUnhandledException += OnDispatcherUnhandledException;
                 AddTooltipStyle(app);
-                app.Run(new ClockWindow());
+                ClockApp clockApp = new ClockApp(app);
+                app.Startup += delegate { clockApp.Start(); };
+                app.Run();
             }
             catch (Exception ex)
             {
@@ -335,11 +337,11 @@ namespace PinClock
             Canvas.SetTop(subtitle, 318);
             canvas.Children.Add(subtitle);
 
-            AddFeature(canvas, 72, 404, "\uE840", "置顶显示", "默认开启；悬停按钮或右键菜单随时切换");
-            AddFeature(canvas, 72, 470, "\uE712", "悬停按钮", "置顶、设置、退出，鼠标移上去就出现");
-            AddFeature(canvas, 72, 536, "\uE74E", "记住设置", "位置、大小与显示选项都会自动保存");
+            AddFeature(canvas, 72, 404, "\uE840", "始终置顶", "默认开启；悬停图钉或右键菜单随时切换");
+            AddFeature(canvas, 72, 470, "\uE7E8", "托盘图标", "开机启动、透明游戏采集、绿幕色键、退出");
+            AddFeature(canvas, 72, 536, "\uE74E", "自由缩放", "拖动右下角手柄自定义大小，重开自动记住");
 
-            TextBlock hint = MakeText("左键拖动   ·   右键菜单   ·   Ctrl + 滚轮调整大小", 12.5, FontWeights.Normal, Solid(0x70, 0x7C, 0x91), "Microsoft YaHei UI, Segoe UI");
+            TextBlock hint = MakeText("左键拖动   ·   右键菜单   ·   右下角手柄调大小   ·   Ctrl + 滚轮切档", 12.5, FontWeights.Normal, Solid(0x70, 0x7C, 0x91), "Microsoft YaHei UI, Segoe UI");
             Canvas.SetLeft(hint, 72);
             Canvas.SetTop(hint, 760);
             canvas.Children.Add(hint);
@@ -391,6 +393,13 @@ namespace PinClock
             Canvas.SetLeft(close, clockLeft + clockSize - margin - d);
             Canvas.SetTop(close, clockTop + top);
             canvas.Children.Add(close);
+
+            ResizeGrip grip = new ResizeGrip();
+            grip.Opacity = 1;
+            grip.IsHitTestVisible = false;
+            Canvas.SetLeft(grip, clockLeft + clockSize - margin - d);
+            Canvas.SetTop(grip, clockTop + clockSize - margin - d);
+            canvas.Children.Add(grip);
 
             // Menu panel, detached from its Popup so it can be composed into the preview.
             ClockMenu menu = new ClockMenu(

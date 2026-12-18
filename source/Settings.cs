@@ -10,6 +10,8 @@ namespace PinClock
     {
         public static readonly double[] SizePresets = new double[] { 340, 440, 540, 660 };
         public const double DefaultSize = 540;
+        public const double MinSize = 240;
+        public const double MaxSize = 900;
 
         public double Left = double.NaN;
         public double Top = double.NaN;
@@ -17,6 +19,8 @@ namespace PinClock
         public bool Topmost = true;
         public bool ShowSeconds = true;
         public bool Locked = false;
+        public bool ChromaMode = false;
+        public bool GameCaptureOutput = false;
         public bool HasPosition = false;
 
         private static string DirPath
@@ -70,6 +74,12 @@ namespace PinClock
                             case "Locked":
                                 s.Locked = val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase);
                                 break;
+                            case "ChromaMode":
+                                s.ChromaMode = val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                                break;
+                            case "GameCaptureOutput":
+                                s.GameCaptureOutput = val == "1" || val.Equals("true", StringComparison.OrdinalIgnoreCase);
+                                break;
                         }
                     }
                 }
@@ -97,6 +107,8 @@ namespace PinClock
                 sb.AppendLine("Topmost=" + (Topmost ? "1" : "0"));
                 sb.AppendLine("ShowSeconds=" + (ShowSeconds ? "1" : "0"));
                 sb.AppendLine("Locked=" + (Locked ? "1" : "0"));
+                sb.AppendLine("ChromaMode=" + (ChromaMode ? "1" : "0"));
+                sb.AppendLine("GameCaptureOutput=" + (GameCaptureOutput ? "1" : "0"));
                 File.WriteAllText(FilePath, sb.ToString(), new UTF8Encoding(false));
             }
             catch
@@ -105,21 +117,16 @@ namespace PinClock
             }
         }
 
+        /// <summary>
+        /// Clamp an arbitrary (possibly mouse-dragged) size into the supported range.
+        /// Custom sizes are kept as-is so the last size is restored exactly after a restart.
+        /// </summary>
         public static double NormalizeSize(double value)
         {
             if (double.IsNaN(value) || double.IsInfinity(value) || value <= 0) return DefaultSize;
-            double best = SizePresets[0];
-            double bestDiff = double.MaxValue;
-            for (int i = 0; i < SizePresets.Length; i++)
-            {
-                double diff = Math.Abs(SizePresets[i] - value);
-                if (diff < bestDiff)
-                {
-                    bestDiff = diff;
-                    best = SizePresets[i];
-                }
-            }
-            return best;
+            if (value < MinSize) return MinSize;
+            if (value > MaxSize) return MaxSize;
+            return value;
         }
 
         public static int PresetIndex(double size)

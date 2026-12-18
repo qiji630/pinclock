@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,7 +14,13 @@ using System.Windows.Threading;
 
 namespace PinClock
 {
-    /// <summary>Borderless, draggable, always-on-top-capable analog clock window.</summary>
+    /// <summary>
+    /// Borderless, draggable, always-on-top-capable analog clock window.
+    /// In normal mode it is a per-pixel transparent layered window. In chroma
+    /// mode it becomes an ordinary opaque window with a pure-green background
+    /// so capture tools (including BitBlt window capture) can see it and key
+    /// the green out.
+    /// </summary>
     public sealed class ClockWindow : Window
     {
         private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
@@ -28,25 +35,64 @@ namespace PinClock
             int X, int Y, int cx, int cy, uint uFlags);
 
         private AppSettings _settings;
+        private bool _chromaMode;
+        private ClockApp _app;
         private Grid _root;
         private ClockFace _face;
         private Canvas _overlay;
         private IconButton _pinButton;
         private IconButton _menuButton;
         private IconButton _closeButton;
+        private ResizeGrip _resizeGrip;
         private DispatcherTimer _timer;
         private ClockMenu _menu;
         private bool _controlsShown;
+        private bool _resizing;
+        private Point _resizeStartScreen;
+        private double _resizeStartSize;
+        private GameCapturePresenter _capturePresenter;
+        private Grid _captureRoot;
+        private ClockFace _captureFace;
+        private RenderTargetBitmap _captureBitmap;
+        private byte[] _capturePixels;
+        private int _capturePixelWidth;
+        private int _capturePixelHeight;
 
-        public ClockWindow()
+        public bool AllowWindowClose { get; set; }
+
+        public bool TopmostEnabled
         {
-            _settings = AppSettings.Load();
+            get { return _settings.Topmost; }
+        }
+
+        public bool Locked
+        {
+            get { return _settings.Locked; }
+        }
+
+        public bool ChromaMode
+        {
+            get { return _chromaMode; }
+        }
+
+        /// <summary>Standalone constructor used by tests and preview generators.</summary>
+        public ClockWindow() : this(AppSettings.Load(), false, null)
+        {
+            AllowWindowClose = true;
+        }
+
+        internal ClockWindow(AppSettings settings, bool chromaMode, ClockApp app)
+        {
+            _settings = settings;
+            _chromaMode = chromaMode;
+            _app = app;
+            AllowWindowClose = false;
 
             Title = "置顶时钟";
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
-            AllowsTransparency = true;
-            Background = Brushes.Transparent;
+            AllowsTransparency = !chromaMode;
+            Background = chromaMode ? ChromaBrush() : Brushes.Transparent;
             ShowInTaskbar = true;
             SizeToContent = SizeToContent.Manual;
             WindowStartupLocation = WindowStartupLocation.Manual;
@@ -58,68 +104,45 @@ namespace PinClock
             LoadApplicationIcon();
 
             _root = new Grid();
-            // A nearly invisible alpha=1 fill keeps the whole square hit-testable.
-            // Fully transparent pixels of a layered WPF window let the mouse pass
-            // through, which would make the hover buttons in the transparent corner
-            // unreachable and cause MouseLeave to fire while crossing that corner.
-            SolidColorBrush hitTestFill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
-            hitTestFill.Freeze();
-            _root.Background = hitTestFill;
+            if (chromaMode)
+            {
+                _root.Background = ChromaBrush();
+            }
+            else
+            {
+                // A nearly invisible alpha=1 fill keeps the whole square hit-testable.
+                // Fully transparent pixels of a layered WPF window let the mouse pass
+                // through, which would make the hover controls in the transparent
+                // corners unreachable.
+                SolidColorBrush hitTestFill = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+                hitTestFill.Freeze();
+                _root.Background = hitTestFill;
+            }
             _root.ClipToBounds = false;
             _root.SnapsToDevicePixels = false;
             _root.UseLayoutRounding = false;
 
             _face = new ClockFace();
             _face.ShowSeconds = _settings.ShowSeconds;
-            DropShadowEffect shadow = new DropShadowEffect();
-            shadow.Color = Colors.Black;
-            shadow.BlurRadius = 20;
-            shadow.ShadowDepth = 3;
-            shadow.Direction = 270;
-            shadow.Opacity = 0.55;
-            shadow.RenderingBias = RenderingBias.Quality;
-            _face.Effect = shadow;
+            if (!chromaMode)
+            {
+                DropShadowEffect shadow = new DropShadowEffect();
+                shadow.Color = Colors.Black;
+                shadow.BlurRadius = 20;
+                shadow.ShadowDepth = 3;
+                shadow.Direction = 270;
+                shadow.Opacity = 0.55;
+                shadow.RenderingBias = RenderingBias.Quality;
+                _face.Effect = shadow;
+            }
             _root.Children.Add(_face);
 
-            _overlay = new Canvas();
-            _overlay.Background = null;
-            _root.Children.Add(_overlay);
-
-            _pinButton = new IconButton();
-            _pinButton.Click += delegate { Program.DebugLog("pin button Click"); ToggleTopmost(); };
-            _menuButton = new IconButton();
-            _menuButton.Icon = ClockIcon.More;
-            _menuButton.Click += delegate { Program.DebugLog("more button Click"); ShowMenuBelowButton(); };
-            _closeButton = new IconButton();
-            _closeButton.Icon = ClockIcon.Close;
-            _closeButton.Click += delegate { Program.DebugLog("close button Click"); Close(); };
-
-            ToolTipService.SetInitialShowDelay(_pinButton, 350);
-            ToolTipService.SetInitialShowDelay(_menuButton, 350);
-            ToolTipService.SetInitialShowDelay(_closeButton, 350);
-            ToolTipService.SetShowDuration(_pinButton, 6000);
-            ToolTipService.SetShowDuration(_menuButton, 6000);
-            ToolTipService.SetShowDuration(_closeButton, 6000);
-            ToolTipService.SetToolTip(_menuButton, "设置");
-            ToolTipService.SetToolTip(_closeButton, "退出");
-
-            _pinButton.Opacity = 0;
-            _menuButton.Opacity = 0;
-            _closeButton.Opacity = 0;
-            _pinButton.IsHitTestVisible = false;
-            _menuButton.IsHitTestVisible = false;
-            _closeButton.IsHitTestVisible = false;
-
-            _overlay.Children.Add(_pinButton);
-            _overlay.Children.Add(_menuButton);
-            _overlay.Children.Add(_closeButton);
+            if (!chromaMode) SetupHoverControls();
 
             Content = _root;
             UpdatePinButton();
             ApplyInitialPosition();
 
-            _root.MouseEnter += delegate { Program.DebugLog("root MouseEnter"); ShowControls(true); };
-            _root.MouseLeave += delegate { Program.DebugLog("root MouseLeave"); ShowControls(false); };
             _root.MouseLeftButtonDown += OnMouseLeftButtonDown;
             _root.MouseRightButtonUp += OnMouseRightButtonUp;
             _root.MouseWheel += OnMouseWheel;
@@ -133,8 +156,82 @@ namespace PinClock
 
             _timer = new DispatcherTimer(DispatcherPriority.Render);
             _timer.Interval = TimeSpan.FromMilliseconds(40);
-            _timer.Tick += delegate { _face.Now = DateTime.Now; };
+            _timer.Tick += delegate
+            {
+                DateTime now = DateTime.Now;
+                _face.Now = now;
+                UpdateGameCapture(now);
+            };
             _timer.Start();
+
+            if (!chromaMode && _settings.GameCaptureOutput)
+            {
+                EnableGameCaptureOutput(true);
+            }
+        }
+
+        private static Brush ChromaBrush()
+        {
+            SolidColorBrush brush = new SolidColorBrush(Color.FromRgb(0x00, 0xFF, 0x00));
+            brush.Freeze();
+            return brush;
+        }
+
+        private void SetupHoverControls()
+        {
+            _overlay = new Canvas();
+            _overlay.Background = null;
+            _root.Children.Add(_overlay);
+
+            _pinButton = new IconButton();
+            _pinButton.Click += delegate { Program.DebugLog("pin button Click"); ToggleTopmost(); };
+            _menuButton = new IconButton();
+            _menuButton.Icon = ClockIcon.More;
+            _menuButton.Click += delegate { Program.DebugLog("more button Click"); ShowMenuBelowButton(); };
+            _closeButton = new IconButton();
+            _closeButton.Icon = ClockIcon.Close;
+            _closeButton.Click += delegate { Program.DebugLog("close button Click"); ExitOrClose(); };
+
+            ToolTipService.SetInitialShowDelay(_pinButton, 350);
+            ToolTipService.SetInitialShowDelay(_menuButton, 350);
+            ToolTipService.SetInitialShowDelay(_closeButton, 350);
+            ToolTipService.SetShowDuration(_pinButton, 6000);
+            ToolTipService.SetShowDuration(_menuButton, 6000);
+            ToolTipService.SetShowDuration(_closeButton, 6000);
+            ToolTipService.SetToolTip(_menuButton, "设置");
+            ToolTipService.SetToolTip(_closeButton, "退出");
+
+            PrepareHoverElement(_pinButton);
+            PrepareHoverElement(_menuButton);
+            PrepareHoverElement(_closeButton);
+            _overlay.Children.Add(_pinButton);
+            _overlay.Children.Add(_menuButton);
+            _overlay.Children.Add(_closeButton);
+
+            _resizeGrip = new ResizeGrip();
+            ToolTipService.SetInitialShowDelay(_resizeGrip, 350);
+            ToolTipService.SetShowDuration(_resizeGrip, 6000);
+            ToolTipService.SetToolTip(_resizeGrip, "拖动调整大小");
+            _resizeGrip.DragStarted += OnResizeGripStarted;
+            _resizeGrip.DragMoved += OnResizeGripMoved;
+            _resizeGrip.DragCompleted += OnResizeGripCompleted;
+            PrepareHoverElement(_resizeGrip);
+            _overlay.Children.Add(_resizeGrip);
+
+            _root.MouseEnter += delegate { Program.DebugLog("root MouseEnter"); ShowControls(true); };
+            _root.MouseLeave += delegate { Program.DebugLog("root MouseLeave"); ShowControls(false); };
+        }
+
+        private static void PrepareHoverElement(FrameworkElement element)
+        {
+            element.Opacity = 0;
+            element.IsHitTestVisible = false;
+        }
+
+        private void ExitOrClose()
+        {
+            if (_app != null) _app.Exit();
+            else Close();
         }
 
         private void LoadApplicationIcon()
@@ -170,16 +267,27 @@ namespace PinClock
             UpdateCursor();
         }
 
-        private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
+        private void OnWindowClosing(object sender, CancelEventArgs e)
         {
+            if (!AllowWindowClose)
+            {
+                e.Cancel = true;
+                if (_app != null)
+                {
+                    Dispatcher.BeginInvoke(new Action(delegate { _app.Exit(); }), DispatcherPriority.Normal);
+                }
+                return;
+            }
             if (_timer != null) _timer.Stop();
             CloseMenu();
+            DisposeGameCaptureOutput();
             SaveSettings();
         }
 
         private void OnWindowClosed(object sender, EventArgs e)
         {
             if (_timer != null) _timer.Stop();
+            DisposeGameCaptureOutput();
         }
 
         private void ApplyInitialPosition()
@@ -229,22 +337,155 @@ namespace PinClock
             if (Top > vs.Bottom - keep) Top = vs.Bottom - keep;
         }
 
-        private void SaveSettings()
+        /// <summary>Copies the live window geometry into the shared settings object.</summary>
+        public void SyncPosition()
         {
-            if (!double.IsNaN(Left) && !double.IsNaN(Top))
+            if (!double.IsNaN(Left) && !double.IsNaN(Top) && !double.IsInfinity(Left) && !double.IsInfinity(Top))
             {
                 _settings.Left = Left;
                 _settings.Top = Top;
                 _settings.HasPosition = true;
             }
             _settings.Size = Width;
+        }
+
+        public void ToggleTopmostFromTray()
+        {
+            ToggleTopmost();
+        }
+
+        public void ToggleLockedFromTray()
+        {
+            SetLocked(!_settings.Locked);
+        }
+
+        public void ToggleGameCaptureOutputFromTray()
+        {
+            _settings.GameCaptureOutput = !_settings.GameCaptureOutput;
+            if (!_chromaMode)
+            {
+                EnableGameCaptureOutput(_settings.GameCaptureOutput);
+            }
+            SaveSettings();
+        }
+
+        private void EnableGameCaptureOutput(bool enable)
+        {
+            if (enable == (_capturePresenter != null)) return;
+            if (!enable)
+            {
+                DisposeGameCaptureOutput();
+                return;
+            }
+            try
+            {
+                _captureFace = new ClockFace();
+                _captureFace.ShowSeconds = _settings.ShowSeconds;
+                _captureFace.IsHitTestVisible = false;
+                _captureRoot = new Grid();
+                _captureRoot.Background = Brushes.Transparent;
+                _captureRoot.Children.Add(_captureFace);
+                _captureBitmap = null;
+                _capturePixels = null;
+                _capturePixelWidth = 0;
+                _capturePixelHeight = 0;
+                _capturePresenter = new GameCapturePresenter();
+                UpdateGameCapture(DateTime.Now);
+                Program.DebugLog("game capture output enabled");
+            }
+            catch (Exception ex)
+            {
+                Program.DebugLog("game capture output enable failed: " + ex.Message);
+                DisposeGameCaptureOutput();
+            }
+        }
+
+        private void DisposeGameCaptureOutput()
+        {
+            if (_capturePresenter != null)
+            {
+                try { _capturePresenter.Dispose(); }
+                catch { }
+                _capturePresenter = null;
+            }
+            _captureRoot = null;
+            _captureFace = null;
+            _captureBitmap = null;
+            _capturePixels = null;
+            _capturePixelWidth = 0;
+            _capturePixelHeight = 0;
+        }
+
+        /// <summary>
+        /// Renders the transparent clock offscreen with alpha and presents it
+        /// through the hidden DXGI swapchain so Livehime/OBS Game Capture can
+        /// hook it while the visible desktop window remains a clean layered window.
+        /// </summary>
+        private void UpdateGameCapture(DateTime now)
+        {
+            if (_capturePresenter == null || _captureFace == null || _captureRoot == null) return;
+            try
+            {
+                double scaleX = 1.0;
+                double scaleY = 1.0;
+                try
+                {
+                    DpiScale dpi = VisualTreeHelper.GetDpi(this);
+                    if (dpi.DpiScaleX > 0.1) scaleX = dpi.DpiScaleX;
+                    if (dpi.DpiScaleY > 0.1) scaleY = dpi.DpiScaleY;
+                }
+                catch { }
+
+                int pw = Math.Max(1, (int)Math.Round(Width * scaleX));
+                int ph = Math.Max(1, (int)Math.Round(Height * scaleY));
+                if (_captureBitmap == null || _capturePixelWidth != pw || _capturePixelHeight != ph)
+                {
+                    _capturePixelWidth = pw;
+                    _capturePixelHeight = ph;
+                    _captureFace.Width = Width;
+                    _captureFace.Height = Height;
+                    _captureFace.ShowSeconds = _settings.ShowSeconds;
+                    _captureRoot.Width = Width;
+                    _captureRoot.Height = Height;
+                    _captureRoot.Measure(new Size(Width, Height));
+                    _captureRoot.Arrange(new Rect(0, 0, Width, Height));
+                    _captureRoot.UpdateLayout();
+                    _captureBitmap = new RenderTargetBitmap(pw, ph, 96.0 * scaleX, 96.0 * scaleY, PixelFormats.Pbgra32);
+                    _capturePixels = new byte[pw * ph * 4];
+                    _capturePresenter.Resize(pw, ph);
+                    if (!_capturePresenter.IsReady) return;
+                }
+
+                _captureFace.Now = now;
+                _captureBitmap.Clear();
+                _captureBitmap.Render(_captureRoot);
+                _captureBitmap.CopyPixels(_capturePixels, pw * 4, 0);
+                _capturePresenter.Present(_capturePixels, pw, ph);
+            }
+            catch (Exception ex)
+            {
+                Program.DebugLog("game capture output update failed: " + ex.Message);
+                DisposeGameCaptureOutput();
+            }
+        }
+
+        public void ShowSettingsMenuFromTray()
+        {
+            ShowContextMenu();
+        }
+
+        private void SaveSettings()
+        {
+            SyncPosition();
             _settings.Save();
         }
 
         private void LayoutControls()
         {
+            if (_chromaMode || _overlay == null) return;
             double w = _root.ActualWidth;
-            if (w <= 0) return;
+            double h = _root.ActualHeight;
+            if (w <= 0 || h <= 0) return;
             const double d = 30;
             const double gap = 6;
             const double margin = 10;
@@ -255,29 +496,62 @@ namespace PinClock
             Canvas.SetLeft(_menuButton, w - margin - d - gap - d);
             Canvas.SetTop(_pinButton, top);
             Canvas.SetLeft(_pinButton, w - margin - d - gap - d - gap - d);
+            if (_resizeGrip != null)
+            {
+                Canvas.SetTop(_resizeGrip, h - margin - d);
+                Canvas.SetLeft(_resizeGrip, w - margin - d);
+            }
         }
 
         private void ShowControls(bool show)
         {
+            if (_chromaMode) return;
             if (_controlsShown == show) return;
             Program.DebugLog("ShowControls " + show);
             _controlsShown = show;
             AnimateControl(_pinButton, show);
             AnimateControl(_menuButton, show);
             AnimateControl(_closeButton, show);
+            AnimateControl(_resizeGrip, show && !_settings.Locked);
         }
 
-        private static void AnimateControl(IconButton button, bool show)
+        private static void AnimateControl(FrameworkElement element, bool show)
         {
-            button.IsHitTestVisible = show;
+            if (element == null) return;
+            element.IsHitTestVisible = show;
             DoubleAnimation animation = new DoubleAnimation(show ? 1.0 : 0.0,
                 TimeSpan.FromMilliseconds(show ? 120 : 160));
             animation.FillBehavior = FillBehavior.HoldEnd;
-            button.BeginAnimation(UIElement.OpacityProperty, animation);
+            element.BeginAnimation(UIElement.OpacityProperty, animation);
+        }
+
+        private void OnResizeGripStarted(Point screenPoint)
+        {
+            if (_settings.Locked) return;
+            _resizing = true;
+            _resizeStartScreen = screenPoint;
+            _resizeStartSize = Width;
+        }
+
+        private void OnResizeGripMoved(Point screenPoint)
+        {
+            if (!_resizing) return;
+            double dx = screenPoint.X - _resizeStartScreen.X;
+            double dy = screenPoint.Y - _resizeStartScreen.Y;
+            double delta = Math.Max(dx, dy);
+            SetSizeInternal(_resizeStartSize + delta, false, false);
+        }
+
+        private void OnResizeGripCompleted()
+        {
+            if (!_resizing) return;
+            _resizing = false;
+            SaveSettings();
         }
 
         private void UpdatePinButton()
         {
+            if (_pinButton == null) return;
             _pinButton.Accent = _settings.Topmost;
             _pinButton.Icon = _settings.Topmost ? ClockIcon.PinOn : ClockIcon.PinOff;
             ToolTipService.SetToolTip(_pinButton, _settings.Topmost ? "已置顶 · 点击取消" : "置顶显示 · 点击开启");
@@ -315,6 +589,7 @@ namespace PinClock
         {
             _settings.ShowSeconds = show;
             _face.ShowSeconds = show;
+            if (_captureFace != null) _captureFace.ShowSeconds = show;
             SaveSettings();
         }
 
@@ -323,22 +598,35 @@ namespace PinClock
             _settings.Locked = locked;
             UpdateCursor();
             SaveSettings();
+            if (!_chromaMode && _resizeGrip != null && _controlsShown)
+            {
+                AnimateControl(_resizeGrip, !locked);
+            }
         }
 
+        /// <summary>Size used by the menu presets, Ctrl+wheel and tests.</summary>
         private void SetSize(double newSize)
         {
+            SetSizeInternal(newSize, true, true);
+        }
+
+        private void SetSizeInternal(double newSize, bool keepCenter, bool save)
+        {
             newSize = AppSettings.NormalizeSize(newSize);
-            if (Math.Abs(newSize - Width) < 0.5) return;
+            if (Math.Abs(newSize - Width) < 0.01) return;
             double centerX = Left + Width / 2.0;
             double centerY = Top + Height / 2.0;
             _settings.Size = newSize;
             Width = newSize;
             Height = newSize;
-            Left = centerX - newSize / 2.0;
-            Top = centerY - newSize / 2.0;
-            ClampToVirtualScreen();
+            if (keepCenter)
+            {
+                Left = centerX - newSize / 2.0;
+                Top = centerY - newSize / 2.0;
+                ClampToVirtualScreen();
+            }
             LayoutControls();
-            SaveSettings();
+            if (save) SaveSettings();
         }
 
         private void ResetPosition()
@@ -417,7 +705,7 @@ namespace PinClock
                 delegate(bool locked) { SetLocked(locked); },
                 delegate(double size) { SetSize(size); },
                 delegate { ResetPosition(); },
-                delegate { Close(); });
+                delegate { ExitOrClose(); });
             menu.Closed += delegate
             {
                 Dispatcher.BeginInvoke(new Action(delegate
@@ -441,6 +729,7 @@ namespace PinClock
 
         private void ShowMenuBelowButton()
         {
+            if (_chromaMode) return;
             CloseMenu();
             _menu = CreateMenu();
             _menu.PlacementTarget = _root;
